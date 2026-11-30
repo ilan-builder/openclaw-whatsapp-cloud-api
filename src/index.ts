@@ -12,6 +12,7 @@
 import { isSlashCommand, shouldDropUnauthorizedCommand } from "./command-gate.js";
 import type { Server } from "node:http";
 import { sendText, sendMedia, sendTypingIndicator, sendFlow } from "./api.js";
+import { recordSentMessage } from "./sent-log.js";
 import { mintFlowToken, verifyFlowToken } from "./crypto.js";
 import { extractDirectives } from "./directives.js";
 import { mediaUrlsFromPayload, saveInboundMedia, sendOutboundMedia } from "./media.js";
@@ -213,6 +214,11 @@ async function deliverText(
       const sent = await sendText(config, to, part, log);
       // A part the final gate blocked ends the reply here: nothing after it.
       if (sent.blocked) return sent;
+      if (sent.ok) {
+        recordSentMessage({ wamid: sent.messageId, peer: to, text: part }).catch((err) => {
+          log.warn(`[whatsapp-cloud] could not record sent id: ${err?.message ?? err}`);
+        });
+      }
       result = result ?? sent;
       lastSent = sent;
     }
@@ -268,6 +274,11 @@ async function deliverTurn(
     const sent = await sendText(config, to, part, log);
     // A part the final gate blocked ends the turn: no later part, photo or flow.
     if (sent.blocked) { blocked = sent; return; }
+    if (sent.ok) {
+      recordSentMessage({ wamid: sent.messageId, peer: to, text: part }).catch((err) => {
+        log.warn(`[whatsapp-cloud] could not record sent id: ${err?.message ?? err}`);
+      });
+    }
     result = result ?? sent;
     textSend.count += 1;
     textSend.ok = sent.ok;
