@@ -8,6 +8,8 @@
 // the first message gets a canned, model-free answer, and the model is called
 // only from the customer's SECOND message — with the two earlier messages
 // replayed into the prompt, so the agent continues instead of starting over.
+// That second message may be plain text or media (a voice note, a photo). The
+// canned reply itself is still sent only for plain text.
 //
 // Everything here is OFF unless the channel config asks for it.
 //
@@ -433,6 +435,47 @@ export function isExpired(entry: FirstReplyEntry, cooldownDays: number, now = Da
   const stamp = Date.parse(entry.continuedAt || entry.reply?.ts || entry.inbound?.ts || "");
   if (!Number.isFinite(stamp)) return true;
   return now - stamp > cooldownDays * 86400_000;
+}
+
+// ---------------------------------------------------------------------------
+// Which branch this inbound message takes
+// ---------------------------------------------------------------------------
+
+export type FirstReplyDecision = "continue" | "send" | "skip";
+
+/**
+ * What the canned-first-reply block does with one inbound message.
+ *
+ * "continue" — an entry is waiting (present, not stale, `continuedAt` still
+ * null). Replay it once. Plain text and media both count: a voice note or a
+ * photo is the customer coming back.
+ * "send" — nothing is waiting, and the message is plain text, so the canned
+ * reply may go out. Media never takes this branch.
+ * "skip" — a slash command, a Flow completion, an interactive reply, media
+ * with nothing to continue, or an entry that was already continued.
+ */
+export function firstReplyDecision(
+  message: {
+    type?: string;
+    text?: string;
+    media?: unknown;
+    flowReply?: unknown;
+    interactiveReply?: unknown;
+  },
+  entry: { continuedAt: string | null } | null,
+  stale: boolean
+): FirstReplyDecision {
+  if (message.flowReply || message.interactiveReply) return "skip";
+  const slash =
+    message.type === "text" && String(message.text ?? "").trimStart().startsWith("/");
+  if (slash) return "skip";
+  const plainText = message.type === "text" && !message.media;
+  const hasMedia = Boolean(message.media);
+  if (entry && !stale && entry.continuedAt === null && (plainText || hasMedia)) {
+    return "continue";
+  }
+  if (plainText && (!entry || stale)) return "send";
+  return "skip";
 }
 
 // ---------------------------------------------------------------------------

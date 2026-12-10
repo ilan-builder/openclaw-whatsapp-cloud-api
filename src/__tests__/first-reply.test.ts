@@ -7,6 +7,7 @@ import {
   clearEntry,
   commandsAllowedFrom,
   firstName,
+  firstReplyDecision,
   firstReplyStatus,
   firstReplyUsable,
   isExpired,
@@ -412,5 +413,108 @@ describe("rules (one canned reply per opener)", () => {
       sessionKey: "k",
     };
     expect(buildHistoryBody(entry, "כמה עולה?", "preamble")).toContain(`היי יובל\nMEDIA:${PHOTO}`);
+  });
+});
+
+describe("firstReplyDecision", () => {
+  const pending = (): FirstReplyEntry => ({
+    peer: "972501234567",
+    senderName: "אילן",
+    inbound: { text: PREFILL, ts: "2026-08-29T09:00:00.000Z", waMessageId: "wamid.A" },
+    reply: { text: "היי אילן, בשמחה", ts: "2026-08-29T09:00:11.000Z", waMessageId: "wamid.B" },
+    continuedAt: null,
+    sessionKey: "k",
+  });
+
+  const audio = {
+    type: "audio",
+    text: "[🎵 Audio message]",
+    media: { id: "mid", mimeType: "audio/ogg" },
+  };
+
+  it("replays a media second message once when the entry is open", () => {
+    const entry = pending();
+    expect(firstReplyDecision(audio, entry, false)).toBe("continue");
+    const body = buildHistoryBody(entry, audio.text, "PRE");
+    expect(body).toContain("[PINKLIME_HISTORY]");
+    expect(body).toContain(PREFILL);
+    expect(body).toContain("היי אילן, בשמחה");
+    expect(body.endsWith("[🎵 Audio message]")).toBe(true);
+
+    const image = { type: "image", text: "תראה את החצר", media: { id: "img", mimeType: "image/jpeg" } };
+    expect(firstReplyDecision(image, entry, false)).toBe("continue");
+    expect(buildHistoryBody(entry, image.text, "PRE").endsWith("תראה את החצר")).toBe(true);
+
+    expect(
+      firstReplyDecision(audio, { ...entry, continuedAt: "2026-08-29T09:05:00.000Z" }, false)
+    ).toBe("skip");
+  });
+
+  it("does not send the canned reply for a media first message", () => {
+    expect(firstReplyDecision(audio, null, true)).toBe("skip");
+    // A stale entry is the send branch. Media still must not take it.
+    expect(firstReplyDecision(audio, pending(), true)).toBe("skip");
+    expect(
+      firstReplyDecision(
+        { type: "image", text: "[📷 Image]", media: { id: "img", mimeType: "image/jpeg" } },
+        null,
+        true
+      )
+    ).toBe("skip");
+  });
+
+  it("leaves slash commands, flow replies and interactive replies out", () => {
+    const entry = pending();
+    expect(firstReplyDecision({ type: "text", text: "/new" }, entry, false)).toBe("skip");
+    expect(firstReplyDecision({ type: "text", text: "  /reset now" }, null, true)).toBe("skip");
+    expect(
+      firstReplyDecision(
+        { type: "interactive", text: "כן", interactiveReply: { id: "yes", title: "כן" } },
+        entry,
+        false
+      )
+    ).toBe("skip");
+    expect(
+      firstReplyDecision(
+        {
+          type: "interactive",
+          text: "[Flow response]",
+          flowReply: { responseJson: "{}" },
+        },
+        null,
+        true
+      )
+    ).toBe("skip");
+    // Same exclusions when the message also carries media.
+    expect(
+      firstReplyDecision(
+        { ...audio, type: "text", text: "/new" },
+        entry,
+        false
+      )
+    ).toBe("skip");
+    expect(
+      firstReplyDecision({ ...audio, flowReply: { responseJson: "{}" } }, entry, false)
+    ).toBe("skip");
+    expect(
+      firstReplyDecision(
+        { ...audio, interactiveReply: { id: "yes", title: "כן" } },
+        entry,
+        false
+      )
+    ).toBe("skip");
+  });
+
+  it("still sends and continues plain text, and does not replay it twice", () => {
+    const text = { type: "text", text: "חתונה, 200 אורחים" };
+    expect(firstReplyDecision(text, null, true)).toBe("send");
+    expect(firstReplyDecision(text, pending(), false)).toBe("continue");
+    expect(
+      firstReplyDecision(text, { ...pending(), continuedAt: "2026-08-29T09:05:00.000Z" }, false)
+    ).toBe("skip");
+    // A stale plain opener is canned again, same as before.
+    expect(
+      firstReplyDecision(text, { ...pending(), continuedAt: "2026-01-01T00:00:00.000Z" }, true)
+    ).toBe("send");
   });
 });
