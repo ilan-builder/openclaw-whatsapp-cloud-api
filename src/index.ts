@@ -39,6 +39,7 @@ import {
   clearEntry,
   commandsAllowedFrom,
   firstName,
+  firstReplyDecision,
   firstReplyStatus,
   firstReplyUsable,
   isExpired,
@@ -660,7 +661,9 @@ const whatsappCloudChannel = {
             // The known ad opener is answered without the model, and the model
             // is called only from the customer's SECOND message — with the two
             // earlier messages replayed into the body, so the agent continues
-            // instead of greeting a second time. See first-reply.ts.
+            // instead of greeting a second time. A voice note or other media
+            // is that second message too. The canned reply itself stays
+            // plain-text only. See first-reply.ts.
             // ---------------------------------------------------------------
             let historyBody: string | null = null;
             const fr = config.firstReply;
@@ -674,12 +677,17 @@ const whatsappCloudChannel = {
               !message.flowReply &&
               !message.interactiveReply &&
               !slashCommand;
-            if (firstReplyUsable(fr) && plainText) {
+            if (firstReplyUsable(fr)) {
               const existing = await readEntry(fr, message.from);
               const stale = existing ? isExpired(existing, fr.cooldownDays) : true;
-              if (existing && !stale && existing.continuedAt === null) {
-                // They came back. Replay the canned exchange into this turn and
-                // mark the entry, so it is replayed exactly once.
+              // "skip" writes nothing: slash, flow, interactive, a media first
+              // message, and an entry that was already continued.
+              const decision = firstReplyDecision(message, existing, stale);
+              if (decision === "continue" && existing) {
+                // They came back — text or media. Replay the canned exchange
+                // into this turn and mark the entry, so it is replayed exactly
+                // once. Media is not touched here; the block below still saves
+                // the file and sets MediaPath on the same dispatch.
                 historyBody = buildHistoryBody(existing, message.text, fr.historyPreamble);
                 const sinceMs = Date.now() - Date.parse(existing.reply?.ts ?? "");
                 const since = Number.isFinite(sinceMs) ? Math.round(sinceMs / 1000) : -1;
@@ -689,7 +697,7 @@ const whatsappCloudChannel = {
                   log.error(`[first-reply] state write failed for ${maskPeer(message.from)}: ${err}`);
                 }
                 log.info(`[first-reply] continued ${maskPeer(message.from)} after ${since}s`);
-              } else if (!existing || stale) {
+              } else if (decision === "send") {
                 const name = firstName(message.senderName);
                 // A rule for this exact opener answers first; then the generic
                 // match/text. A matched ad selects the referralText pair of the
@@ -749,10 +757,11 @@ const whatsappCloudChannel = {
             // into this one prompt — otherwise the model answers the customer
             // about a conversation it has no record of. See handback.ts.
             //
-            // `plainText` is the same guard firstReply uses, and for the same two
-            // reasons: a slash command must reach the parser untouched, and it
-            // must not spend the one replay. A media message leaves the file in
-            // place for the next text message.
+            // `plainText` keeps a slash command out of this replay, so it reaches
+            // the parser untouched and does not spend the one replay. A media
+            // message leaves the file in place for the next text message. The
+            // canned-first-reply continuation is wider (a voice note counts as
+            // coming back). This replay is not.
             // ---------------------------------------------------------------
             const hb = config.handback;
             if (hb.enabled && plainText) {
